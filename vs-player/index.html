@@ -126,7 +126,7 @@ input[type=file]{display:none}
 </head>
 <body>
 <div id="top">
- <h1>MAD TRIO<i>VS PLAYER</i> <small style="font-size:11px;color:var(--dim);font-weight:600">v5.3</small></h1>
+ <h1>MAD TRIO<i>VS PLAYER</i> <small style="font-size:11px;color:var(--dim);font-weight:600">v5.4</small></h1>
  <button id="b-pasta">ESCOLHER PASTA</button>
  <select id="saida" title="saída de áudio"><option value="">saída: padrão do Windows</option></select>
  <button id="b-nomes" title="libera os nomes das placas (o Chrome pede acesso ao microfone, só pra listar)">ver placas</button>
@@ -291,7 +291,7 @@ function monta(files){
    var orig=lista.slice();
    lista.forEach(function(it){ if(it.t in sc) it.sec=sc[it.t] });
    lista.sort(function(a,b){var pa=a.t in pos?pos[a.t]:1e6+orig.indexOf(a),pb=b.t in pos?pos[b.t]:1e6+orig.indexOf(b);return pa-pb})}}catch(e){}
- itens=lista;
+ itens=lista; if(typeof repNaLista==='function')repNaLista();
  itens.forEach(function(it){ if(!it.file)return; var a=new Audio(); a.preload='metadata';
   var u=URL.createObjectURL(it.file.main); a.src=u;
   a.onloadedmetadata=function(){it.dur=a.duration;URL.revokeObjectURL(u);desenha()};
@@ -699,6 +699,94 @@ window.addEventListener('pointerup',function(){
  });
  itens=novos; cur=itens.indexOf(curIt); arr=null; salvaOrdem(); desenha();
 });
+
+/* ---------- SINCRONIA com o repertório (o MESTRE manda ordem + tiradas pelo ntfy.sh) ----------
+   Lê a lista do show em ../repertorio/ (mesmo site), ouve o mesmo tópico e reordena o player.
+   Mesmo navegador = mesmo localStorage do repertório, então as duas abas andam juntas.
+   Sem internet: fica com a ordem que tiver salva. Mexida local no player vale até a próxima do mestre. */
+var REP={id:null,nome:'',ordv:null,arq:[],on:false};
+var RNT='https://ntfy.sh/madtrio-x4p9-ordem-k3w8';
+function rchv(id){return String(id||'').replace(/^x:/,'t:')}
+function repSelo(){var s=G('rsel');if(!s){s=document.createElement('small');s.id='rsel';
+  s.style.cssText='font-size:11px;font-weight:700;margin-left:10px';var h=document.querySelector('#top h1');if(h)h.appendChild(s)}
+ s.textContent=REP.id?(REP.on?'● AO VIVO · '+REP.nome:'○ '+REP.nome+' (sem sinal)'):'○ sem repertório';
+ s.style.color=REP.on?'var(--ok)':'var(--dim)'}
+/* ordem efetiva do repertório (mesma regra do aplica() de lá) -> [{t, sec}] e lista de tiradas */
+function repOrdem(){
+ if(!REP.id)return null;
+ var arq=REP.arq, o=null, fora=[];
+ if(ls('mad_ordem_v:'+REP.id)===REP.ordv){
+  try{o=JSON.parse(ls('mad_ordem:'+REP.id)||'null')}catch(e){}
+  try{fora=(JSON.parse(ls('mad_fora:'+REP.id)||'[]')||[]).map(rchv)}catch(e){fora=[]}}
+ var ef;
+ if(o&&o.length){o=o.map(rchv).filter(function(x){return arq.indexOf(x)>=0&&fora.indexOf(x)<0});
+  ef=o.slice();
+  arq.forEach(function(x,i){if(ef.indexOf(x)<0&&fora.indexOf(x)<0){var a=i>0?ef.indexOf(arq[i-1]):-1;ef.splice(a+1,0,x)}});
+ }else ef=arq.filter(function(x){return fora.indexOf(x)<0});
+ var sec='SET',out=[];
+ ef.forEach(function(x){if(/^sec:/.test(x)){var n=x.slice(4);sec=/^vs$/i.test(n)?'SET':n;return}
+  out.push({t:x.replace(/^t:/,''),sec:sec})});
+ return {lista:out,fora:fora.filter(function(x){return !/^sec:/.test(x)}).map(function(x){return x.replace(/^t:/,'')})};
+}
+/* título do repertório -> item do player (nome igual, ou um começa com o outro: "W/Brasil (Chama o Síndico)", "Não Quero Dinheiro + Destruidor") */
+function repAcha(t,lista,usados){var k=chave(t),best=-1;
+ lista.forEach(function(it,i){if(best>=0||usados.has(i)||it.sec==='OUTROS')return;var c=chave(it.t);
+  if(c===k||(c.length>=5&&k.length>=5&&(c.indexOf(k)===0||k.indexOf(c)===0)))best=i});
+ return best}
+/* reordena itens[] pelo repertório. Retorna true se mudou alguma coisa */
+function repNaLista(){
+ var r=repOrdem(); if(!r||!itens.length)return false;
+ var usados=new Set(),novos=[],fora=[];
+ r.lista.forEach(function(x){var i=repAcha(x.t,itens,usados);if(i<0)return;usados.add(i);itens[i].sec=x.sec;novos.push(itens[i])});
+ r.fora.forEach(function(t){var i=repAcha(t,itens,usados);if(i<0)return;usados.add(i);itens[i].de=itens[i].sec==='FORA'?'SET':itens[i].sec;itens[i].sec='FORA';fora.push(itens[i])});
+ var resto=[],outros=[];
+ itens.forEach(function(it,i){if(usados.has(i))return;(it.sec==='OUTROS'?outros:(it.sec==='FORA'?fora:resto)).push(it)});
+ var lista=novos.concat(resto,fora,outros);
+ var mudou=lista.some(function(it,i){return it!==itens[i]})||lista.some(function(it){return it._s!==it.sec});
+ lista.forEach(function(it){it._s=it.sec});
+ itens=lista; return mudou}
+function repAplica(aviso){
+ if(!itens.length||document.body.classList.contains('ed'))return;
+ var curIt=itens[cur], primeiro=cur===proxTocavel(-1,1);
+ if(!repNaLista())return;
+ cur=itens.indexOf(curIt); salvaOrdem();
+ /* parado na 1ª do set (começo do show) e a 1ª mudou: arma a nova 1ª */
+ var p=proxTocavel(-1,1);
+ if(!tocando&&primeiro&&p!==null&&p!==cur){arma(p)}
+ else if(!tocando&&curIt&&curIt.sec==='FORA'&&p!==null){arma(p)}
+ else desenha();
+ if(aviso)msg('ordem do mestre aplicada'+(tocando?' (a que está tocando segue)':''));
+}
+function repRecebe(m){
+ if(!m||m.id!==REP.id||m.v!==REP.ordv||!(m.ts>+(ls('mad_sync_ts:'+m.id)||0)))return;
+ var arq=REP.arq;
+ ls('mad_ordem:'+m.id,JSON.stringify((m.o||[]).map(function(k){return arq[k]}).filter(Boolean)));
+ ls('mad_fora:'+m.id,JSON.stringify((m.f||[]).map(function(k){return arq[k]}).filter(Boolean)));
+ ls('mad_ordem_v:'+m.id,m.v); ls('mad_sync_ts:'+m.id,m.ts);
+ repAplica(true)}
+function repMsg(txt){try{var e=JSON.parse(txt);return e.event==='message'?JSON.parse(e.message):null}catch(x){return null}}
+function repLiga(){
+ fetch('../repertorio/',{cache:'no-cache'}).then(function(r){return r.text()}).then(function(h){
+  var d=new DOMParser().parseFromString(h,'text/html');
+  var uls=[].slice.call(d.querySelectorAll('#set ul.show')); if(!uls.length)return;
+  /* show: o que o repertório deste aparelho abriu por último; senão o primeiro (próximo show) */
+  var q=ls('mad_show'), ul=uls.filter(function(u){return u.dataset.show===q})[0]||uls[0];
+  REP.id=ul.dataset.show; REP.ordv=ul.dataset.ordv;
+  REP.arq=[].slice.call(ul.children).map(function(li){return rchv(li.dataset.id)});
+  var card=d.querySelector('.card[data-s="'+REP.id+'"] .loc'), dt=d.querySelector('.card[data-s="'+REP.id+'"] .dt');
+  REP.nome=((dt?dt.textContent+' ':'')+(card?card.textContent:REP.id)).trim();
+  repSelo(); repAplica(false);
+  return fetch(RNT+'/json?poll=1&since=12h').then(function(r){return r.text()}).then(function(t){
+   t.split('\n').forEach(function(l){repRecebe(repMsg(l))})}).catch(function(){})
+ }).then(function(){ if(!REP.id)return;
+  try{var es=new EventSource(RNT+'/sse');
+   es.onopen=function(){REP.on=true;repSelo()}; es.onerror=function(){REP.on=false;repSelo()};
+   es.onmessage=function(e){repRecebe(repMsg(e.data))}}catch(e){}
+ }).catch(function(){repSelo()});
+}
+/* repertório aberto em outra aba do mesmo navegador */
+window.addEventListener('storage',function(e){if(REP.id&&e.key&&(e.key==='mad_ordem:'+REP.id||e.key==='mad_fora:'+REP.id))repAplica(true)});
+repSelo(); repLiga();
 </script>
 </body>
 </html>
